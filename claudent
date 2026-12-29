@@ -233,15 +233,29 @@ remove_lock() {
 
 # Writes stdin to a root-owned, world-readable file. No temporary file a user process could swap.
 write_root_file() {
-	as_root mkdir -p "$(dirname "$1")"
+	as_root mkdir -p "$(dirname "$1")" </dev/null
 	as_root tee "$1" >/dev/null
 	as_root chmod 644 "$1"
 }
 
 CLIPBOARD_DIRTY=0
 ACTIVATING=0
+TTY_STATE=""
+
+# Bash 3.2 leaves echo off when "read -s" is interrupted.
+restore_tty() {
+	[ -z "$TTY_STATE" ] || stty "$TTY_STATE"
+}
+
+trap_exit() {
+	TTY_STATE=$(stty -g 2>/dev/null || true)
+	# shellcheck disable=SC2064 # $1 is the handler name, expanded now on purpose
+	trap "$1" EXIT
+	trap 'exit 130' INT TERM HUP
+}
 
 lock_cleanup() {
+	restore_tty
 	[ "$CLIPBOARD_DIRTY" = 0 ] || clear_clipboard
 	if [ "$ACTIVATING" = 1 ]; then
 		echo "claudent: activation failed, rolling back" >&2
@@ -261,8 +275,7 @@ cmd_lock() {
 	fi
 	authenticate
 
-	trap lock_cleanup EXIT
-	trap 'exit 130' INT TERM HUP
+	trap_exit lock_cleanup
 	password=$(generate_password)
 	hash=$(printf '%s' "$password" | sha256)
 	CLIPBOARD_DIRTY=1
@@ -302,6 +315,7 @@ cmd_unlock() {
 	local password=""
 	locked_until >/dev/null || die "not locked"
 	authenticate
+	trap_exit restore_tty
 	printf 'Password: ' >&2
 	read -rs password || [ -n "$password" ] || die "no password given"
 	echo >&2

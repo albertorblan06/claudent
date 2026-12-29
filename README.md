@@ -3,7 +3,6 @@
 <p align="center"><b>Lock Claude while you study. Someone else holds the key.</b></p>
 
 <p align="center">
-  <a href="https://github.com/albertorblan06/claudent/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/albertorblan06/claudent/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
   <img alt="macOS and Linux" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg">
 </p>
@@ -24,7 +23,7 @@ Locked until 18:30. Good luck studying.
 
 $ claude -p "one quick question"
 UserPromptSubmit operation blocked by hook:
-claudent: Claude is locked until 18:30. Go study.
+[...hook command...]: claudent: Claude is locked until 18:30. Go study.
 ```
 
 ## Why
@@ -85,7 +84,7 @@ claudent stops impulses, not a determined administrator.
 - On macOS the password is flagged as concealed for clipboard managers, but a manager can ignore the flag.
 - On Linux, clipboard managers (Klipper, GPaste and others) may keep the password. Clear their history.
 - Only Claude Desktop installed in an Applications folder (macOS) or from the official package (Linux) is closed.
-- Linux desktop blocking is tested against a stand-in process, not the real app.
+- Linux support has not been tested on a real system yet.
 
 ## Emergency recovery
 
@@ -108,7 +107,8 @@ sudo rm -f /etc/claudent.lock /etc/systemd/system/claudent.service \
 **Can I skip it with `--bare`, `--safe-mode` or `disableAllHooks`?**
 No. Managed hooks still ran with all of them on Claude Code 2.1.358.
 
-**Does it survive a reboot?** Yes, until the expiry.
+**Does it survive a reboot?** It is designed to: the lock files and the system service stay
+until the expiry.
 
 **Why does it need sudo?** So that undoing the lock takes a deliberate act.
 

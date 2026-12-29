@@ -35,7 +35,7 @@ step install
 
 step lock
 echo | claudent lock 1m
-claudent status | grep -q 'Locked until' || fail "not locked"
+grep -q 'Locked until' <<<"$(claudent status)" || fail "not locked"
 [ -e "$hook" ] && [ -e /etc/claudent.lock ] && [ -e "$service" ] || fail "lock files missing"
 
 step "the watcher closes the app"
@@ -61,7 +61,7 @@ step expiry
 echo | claudent lock 1m
 sleep 75
 unlocked || fail "files left after expiry"
-claudent status | grep -q Unlocked || fail "still locked after expiry"
+grep -q Unlocked <<<"$(claudent status)" || fail "still locked after expiry"
 
 step uninstall
 claudent uninstall

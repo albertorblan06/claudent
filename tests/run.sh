@@ -31,8 +31,10 @@ check() {
 	fi
 }
 claudent() { bash "$repo/claudent" "$@"; }
+# shellcheck disable=SC2329 # called through check
 refuses() { ! "$@"; }
 # Returns the exit status of a background job of this shell.
+# shellcheck disable=SC2329
 wait_for() { wait "$1"; }
 json_field() {
 	python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["hooks"][sys.argv[2]][0]["hooks"][0]["command"])' "$1" "$2"
@@ -106,6 +108,9 @@ for os in Darwin Linux; do
 	check "the active lock is kept" test "$(sed -n 1p "$state")" -gt $(($(date +%s) + 3600))
 	bash "$repo/claudent" unlock <"$CLIP.last" >/dev/null 2>&1
 
+	bash "$repo/claudent" unlock <"$CLIP.last" >/dev/null 2>&1
+	check "Ctrl-C keeps the terminal usable" python3 -I "$repo/tests/tty_test.py"
+
 	# An expired lock left behind must not count, and the watcher must clean it up.
 	echo | claudent lock 1m >/dev/null 2>&1
 	printf '1\nx\n' >"$state"
@@ -122,7 +127,8 @@ for os in Darwin Linux; do
 	check "watcher removed files" test ! -e "$state" -a ! -e "$hook" -a ! -e "$service"
 
 	pattern=$(printf '%s' "$script" | sed -n 's/.*pkill -f "\([^"]*\)".*/\1/p')
-	matches() { printf '%s\n' "$1" | grep -Eq "$pattern"; }
+	# shellcheck disable=SC2329
+	matches() { grep -Eq "$pattern" <<<"$1"; }
 	if [ $os = Darwin ]; then
 		check "matches the app" matches "/Applications/Claude.app/Contents/MacOS/Claude"
 		check "matches a per-user app" matches "/Users/a/Applications/Claude.app/Contents/MacOS/Claude --flag"
