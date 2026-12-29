@@ -6,7 +6,6 @@
   <a href="https://github.com/albertorblan06/claudent/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/albertorblan06/claudent/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
   <img alt="macOS and Linux" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey.svg">
-  <a href="https://albertorblan06.github.io/claudent/"><img alt="Website" src="https://img.shields.io/badge/website-claudent-orange.svg"></a>
 </p>
 
 `claudent` (Clauden't) blocks Claude Code and Claude Desktop with a random password that you
