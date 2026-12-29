@@ -1,0 +1,357 @@
+#!/usr/bin/env bash
+# claudent - lock Claude Code and Claude Desktop with a password someone else keeps.
+# Runs unprivileged and calls sudo only for single system commands: root never executes this file.
+set -euo pipefail
+umask 022
+
+VERSION=0.1.0
+DEFAULT_DURATION=8h
+MAX_MINUTES=1440
+PASSWORD_LENGTH=40
+
+# Test mode: every system path moves under CLAUDENT_ROOT and nothing uses sudo or the service manager.
+ROOT=${CLAUDENT_ROOT:-}
+OS=$(uname -s)
+if [ -n "$ROOT" ]; then
+	OS=${CLAUDENT_OS:-$OS}
+	echo "claudent: TEST MODE (CLAUDENT_ROOT is set), nothing is really locked" >&2
+fi
+
+case $OS in
+Darwin)
+	HOOK_DIR="$ROOT/Library/Application Support/ClaudeCode/managed-settings.d"
+	SERVICE="$ROOT/Library/LaunchDaemons/dev.claudent.watcher.plist"
+	APP_PATTERN='^(/Users/[^/]+)?/Applications/Claude[.]app/Contents/MacOS/Claude( |$)'
+	;;
+Linux)
+	HOOK_DIR="$ROOT/etc/claude-code/managed-settings.d"
+	SERVICE="$ROOT/etc/systemd/system/claudent.service"
+	APP_PATTERN='^/usr/(lib/claude-desktop|bin)/claude-desktop( |$)'
+	;;
+*)
+	echo "claudent: unsupported system: $OS" >&2
+	exit 1
+	;;
+esac
+HOOK="$HOOK_DIR/claudent.json"
+STATE="$ROOT/etc/claudent.lock"
+BIN="$ROOT/usr/local/bin/claudent"
+
+die() {
+	echo "claudent: $*" >&2
+	exit 1
+}
+
+as_root() {
+	if [ -n "$ROOT" ]; then "$@"; else sudo "$@"; fi
+}
+
+# Never consumes stdin: sudo may otherwise swallow input meant for a later prompt.
+authenticate() {
+	[ -n "$ROOT" ] || sudo true </dev/null || die "sudo is required"
+}
+
+# Prints the duration in minutes.
+parse_duration() {
+	local number unit
+	[[ $1 =~ ^([0-9]{1,4})([mh])$ ]] || die "invalid duration '$1' (use e.g. 30m or 3h)"
+	number=$((10#${BASH_REMATCH[1]}))
+	unit=${BASH_REMATCH[2]}
+	[ "$unit" = m ] || number=$((number * 60))
+	if [ "$number" -lt 1 ] || [ "$number" -gt "$MAX_MINUTES" ]; then
+		die "duration must be between 1m and 24h"
+	fi
+	echo "$number"
+}
+
+# Prints the expiry (epoch seconds) of the active lock; fails when unlocked.
+locked_until() {
+	local expiry
+	[ -r "$STATE" ] || return 1
+	expiry=$(sed -n 1p "$STATE")
+	[[ $expiry =~ ^[0-9]+$ ]] || return 1
+	[ "$(date +%s)" -lt "$expiry" ] || return 1
+	echo "$expiry"
+}
+
+clock_time() {
+	if [ "$(uname -s)" = Darwin ]; then date -r "$1" +%H:%M; else date -d "@$1" +%H:%M; fi
+}
+
+sha256() {
+	if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1
+}
+
+generate_password() {
+	local password
+	password=$(head -c 4096 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-"$PASSWORD_LENGTH")
+	[ ${#password} -eq $PASSWORD_LENGTH ] || die "could not generate a password"
+	printf '%s' "$password"
+}
+
+clipboard_tool() {
+	if [ "$OS" = Darwin ]; then
+		echo pbcopy
+	elif [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-copy >/dev/null; then
+		echo wl-copy
+	elif command -v xclip >/dev/null; then
+		echo xclip
+	elif command -v xsel >/dev/null; then
+		echo xsel
+	else
+		die "no clipboard tool found (install wl-clipboard, xclip or xsel)"
+	fi
+}
+
+# Copies stdin to the clipboard. On macOS the item is flagged so clipboard managers skip it.
+copy_to_clipboard() {
+	case $(clipboard_tool) in
+	pbcopy)
+		# shellcheck disable=SC2016 # $ belongs to JavaScript
+		osascript -l JavaScript -e '
+			ObjC.import("AppKit");
+			var data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+			var text = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding);
+			var board = $.NSPasteboard.generalPasteboard;
+			board.clearContents;
+			board.setStringForType(text, "public.utf8-plain-text");
+			board.setStringForType($(""), "org.nspasteboard.ConcealedType");
+		' >/dev/null
+		;;
+	wl-copy) wl-copy >/dev/null 2>&1 ;;
+	xclip) xclip -selection clipboard >/dev/null 2>&1 ;;
+	xsel) xsel --clipboard --input ;;
+	esac
+}
+
+clear_clipboard() {
+	case $(clipboard_tool) in
+	pbcopy) printf '' | pbcopy ;;
+	wl-copy) wl-copy --clear ;;
+	xclip) printf '' | xclip -selection clipboard >/dev/null 2>&1 ;;
+	xsel) xsel --clipboard --clear ;;
+	esac
+}
+
+# Claude Code hook: blocks every prompt and tool call until the expiry, even if nothing else is running.
+hook_json() {
+	local expiry=$1 command
+	command="[ \$(/bin/date +%s) -ge $expiry ] && exit 0; echo 'claudent: Claude is locked until $(clock_time "$expiry"). Go study.' >&2; exit 2"
+	cat <<EOF
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "$command", "timeout": 10, "onFailure": "block" }] }
+    ],
+    "PreToolUse": [
+      { "hooks": [{ "type": "command", "command": "$command", "timeout": 10, "onFailure": "block" }] }
+    ]
+  }
+}
+EOF
+}
+
+# Root loop: closes the desktop app until the expiry, then removes the lock and itself.
+watcher_script() {
+	local expiry=$1 cleanup
+	if [ -n "$ROOT" ]; then
+		cleanup="rm -f \"$SERVICE\""
+	elif [ "$OS" = Darwin ]; then
+		cleanup="rm -f \"$SERVICE\"; launchctl bootout system/dev.claudent.watcher"
+	else
+		cleanup="systemctl disable claudent.service; rm -f \"$SERVICE\"; systemctl daemon-reload; systemctl stop claudent.service"
+	fi
+	printf '%s' "while [ \$(date +%s) -lt $expiry ]; do pkill -f \"$APP_PATTERN\"; sleep 2; done; rm -f \"$STATE\" \"$HOOK\"; $cleanup"
+}
+
+service_file() {
+	local script
+	script=$(watcher_script "$1")
+	if [ "$OS" = Darwin ]; then
+		script=$(printf '%s' "$script" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
+		cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key><string>dev.claudent.watcher</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>$script</string>
+	</array>
+	<key>RunAtLoad</key><true/>
+	<key>KeepAlive</key><true/>
+</dict>
+</plist>
+EOF
+	else
+		# systemd expands % and $ inside ExecStart, so both are doubled.
+		script=$(printf '%s' "$script" | sed -e 's/%/%%/g' -e 's/\$/$$/g')
+		cat <<EOF
+[Unit]
+Description=claudent: keeps Claude Desktop closed while locked
+
+[Service]
+ExecStart=/bin/sh -c '$script'
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+EOF
+	fi
+}
+
+start_watcher() {
+	[ -z "$ROOT" ] || return 0
+	if [ "$OS" = Darwin ]; then
+		as_root launchctl bootstrap system "$SERVICE"
+	else
+		as_root systemctl daemon-reload
+		as_root systemctl enable --now claudent.service
+	fi
+}
+
+stop_watcher() {
+	[ -z "$ROOT" ] || return 0
+	# Failures are not hidden: a watcher left running would keep closing the app after "Unlocked".
+	if [ "$OS" = Darwin ]; then
+		launchctl print system/dev.claudent.watcher >/dev/null 2>&1 || return 0
+		as_root launchctl bootout system/dev.claudent.watcher
+	else
+		[ -e "$SERVICE" ] || return 0
+		as_root systemctl disable --now claudent.service
+	fi
+}
+
+remove_lock() {
+	stop_watcher || die "could not stop the watcher, nothing was removed"
+	as_root rm -f "$STATE" "$HOOK" "$SERVICE"
+	[ -n "$ROOT" ] || [ "$OS" != Linux ] || as_root systemctl daemon-reload
+}
+
+# Writes stdin to a root-owned, world-readable file. No temporary file a user process could swap.
+write_root_file() {
+	as_root mkdir -p "$(dirname "$1")"
+	as_root tee "$1" >/dev/null
+	as_root chmod 644 "$1"
+}
+
+CLIPBOARD_DIRTY=0
+ACTIVATING=0
+
+lock_cleanup() {
+	[ "$CLIPBOARD_DIRTY" = 0 ] || clear_clipboard
+	if [ "$ACTIVATING" = 1 ]; then
+		echo "claudent: activation failed, rolling back" >&2
+		remove_lock
+	fi
+}
+
+cmd_lock() {
+	local minutes expiry password hash
+	minutes=$(parse_duration "${1:-$DEFAULT_DURATION}")
+	if expiry=$(locked_until); then
+		die "already locked until $(clock_time "$expiry")"
+	fi
+	clipboard_tool >/dev/null
+	if [ -z "$ROOT" ]; then
+		[ "$OS" != Linux ] || [ -d /run/systemd/system ] || die "systemd is required"
+	fi
+	authenticate
+
+	trap lock_cleanup EXIT
+	trap 'exit 130' INT TERM HUP
+	password=$(generate_password)
+	hash=$(printf '%s' "$password" | sha256)
+	CLIPBOARD_DIRTY=1
+	printf '%s' "$password" | copy_to_clipboard
+	unset password
+
+	cat <<EOF
+The password is in your clipboard. You will not see it again.
+
+  1. Paste it in a chat with someone you trust and send it.
+  2. Delete the message for yourself.
+  3. Press Enter to lock Claude for $minutes minutes (Ctrl-C to cancel).
+EOF
+	# -s keeps a password pasted here by mistake off the screen.
+	read -rs _ || die "cancelled, nothing was locked"
+	clear_clipboard
+	CLIPBOARD_DIRTY=0
+
+	# The clock starts now, not when the password was generated.
+	expiry=$(($(date +%s) + minutes * 60))
+	authenticate
+	# Another terminal may have locked while this one was waiting.
+	! locked_until >/dev/null || die "already locked, nothing was changed"
+	stop_watcher || die "could not stop the previous watcher"
+	ACTIVATING=1
+	printf '%s\n%s\n' "$expiry" "$hash" | write_root_file "$STATE"
+	hook_json "$expiry" | write_root_file "$HOOK"
+	service_file "$expiry" | write_root_file "$SERVICE"
+	start_watcher
+	ACTIVATING=0
+	# Forget the cached sudo credentials so undoing the lock needs your password again.
+	[ -n "$ROOT" ] || sudo -K
+	echo "Locked until $(clock_time "$expiry"). Good luck studying."
+}
+
+cmd_unlock() {
+	local password=""
+	locked_until >/dev/null || die "not locked"
+	authenticate
+	printf 'Password: ' >&2
+	read -rs password || [ -n "$password" ] || die "no password given"
+	echo >&2
+	# Chat apps can add spaces or invisible characters when copying.
+	password=$(printf '%s' "$password" | LC_ALL=C tr -dc 'A-Za-z0-9')
+	[ "$(printf '%s' "$password" | sha256)" = "$(sed -n 2p "$STATE")" ] || die "wrong password"
+	remove_lock
+	echo "Unlocked."
+}
+
+cmd_status() {
+	local expiry left
+	if expiry=$(locked_until); then
+		left=$(((expiry - $(date +%s) + 59) / 60))
+		echo "Locked until $(clock_time "$expiry") ($((left / 60))h $((left % 60))m left)."
+	else
+		echo "Unlocked."
+	fi
+}
+
+cmd_uninstall() {
+	! locked_until >/dev/null || die "cannot uninstall while locked"
+	authenticate
+	remove_lock
+	as_root rm -f "$BIN"
+	echo "claudent removed."
+}
+
+usage() {
+	cat <<EOF
+claudent $VERSION - lock Claude with a password someone else keeps
+
+Usage:
+  claudent lock [duration]   Lock for 1m to 24h (default $DEFAULT_DURATION), e.g. 45m or 3h
+  claudent unlock            Unlock with the password
+  claudent status            Show whether Claude is locked
+  claudent uninstall         Remove claudent (only while unlocked)
+  claudent version           Print the version
+EOF
+}
+
+case ${1:-help} in
+lock) cmd_lock "${2:-}" ;;
+unlock) cmd_unlock ;;
+status) cmd_status ;;
+uninstall) cmd_uninstall ;;
+version | --version) echo "$VERSION" ;;
+help | -h | --help) usage ;;
+*)
+	usage >&2
+	exit 1
+	;;
+esac

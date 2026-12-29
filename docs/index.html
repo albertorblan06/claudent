@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clauden't — lock Claude while you study</title>
+<meta name="description" content="Block Claude Code and Claude Desktop with a password someone else keeps. Free and open source for macOS and Linux.">
+<meta property="og:title" content="Clauden't — lock Claude while you study">
+<meta property="og:description" content="Someone else holds the key.">
+<meta property="og:type" content="website">
+<style>
+:root { color-scheme: light dark; --bg: #faf7f2; --fg: #1d1a17; --muted: #5f574e; --card: #fff; --line: #e4ddd2; --accent: #a8461f; --on-accent: #fff; }
+@media (prefers-color-scheme: dark) { :root { --bg: #151311; --fg: #f1ece4; --muted: #b0a699; --card: #1f1c19; --line: #35302a; --accent: #f08a5d; --on-accent: #1d0d05; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 1.05rem/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.wrap { max-width: 56rem; margin: 0 auto; padding: 0 1.25rem; }
+header { padding: 5rem 0 3rem; text-align: center; }
+h1 { font-size: clamp(2.6rem, 9vw, 4.8rem); line-height: 1.05; margin: 0 0 1rem; letter-spacing: -0.03em; }
+h2 { font-size: 1.6rem; margin: 3.5rem 0 1rem; }
+.tagline { font-size: 1.3rem; color: var(--muted); margin: 0 auto 2rem; max-width: 34rem; }
+.button { display: inline-block; padding: 0.75rem 1.4rem; border-radius: 0.6rem; font-weight: 600; text-decoration: none; border: 1px solid var(--accent); color: var(--accent); margin: 0.25rem; }
+.button.primary { background: var(--accent); color: var(--on-accent); }
+a { color: var(--accent); }
+a:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+pre { background: #14110f; color: #efe9e0; padding: 1.25rem; border-radius: 0.8rem; overflow-x: auto; font-size: 0.9rem; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1rem; padding: 0; list-style: none; }
+.cards li { background: var(--card); border: 1px solid var(--line); border-radius: 0.8rem; padding: 1.25rem; }
+.cards h3 { margin: 0 0 0.4rem; font-size: 1.1rem; }
+.cards p { margin: 0; color: var(--muted); }
+footer { border-top: 1px solid var(--line); margin-top: 4rem; padding: 2rem 0; color: var(--muted); font-size: 0.9rem; }
+</style>
+</head>
+<body>
+<header class="wrap">
+  <h1>Clauden't</h1>
+  <p class="tagline">Lock Claude while you study. Someone else holds the key.</p>
+  <a class="button primary" href="https://github.com/albertorblan06/claudent">View on GitHub</a>
+  <a class="button" href="#install">Install</a>
+</header>
+<main class="wrap">
+  <pre tabindex="0" aria-label="Example session"><code>$ claudent lock 3h
+The password is in your clipboard. You will not see it again.
+...
+Locked until 18:30. Good luck studying.</code></pre>
+
+  <h2>How it works</h2>
+  <ol class="cards">
+    <li><h3>1. Lock</h3><p>A random password goes to your clipboard. It is never shown.</p></li>
+    <li><h3>2. Hand it over</h3><p>Send it to a friend and delete your message.</p></li>
+    <li><h3>3. Study</h3><p>Claude stays locked until they send it back or the time runs out.</p></li>
+  </ol>
+
+  <h2>What gets locked</h2>
+  <ul class="cards">
+    <li><h3>Claude Code</h3><p>A root-owned managed hook rejects every prompt and tool call.</p></li>
+    <li><h3>Claude Desktop</h3><p>A small system service closes the app.</p></li>
+    <li><h3>Not forever</h3><p>8 hours by default, 24 at most. It unlocks on its own.</p></li>
+  </ul>
+
+  <h2 id="install">Install</h2>
+  <pre tabindex="0"><code>git clone https://github.com/albertorblan06/claudent.git
+cd claudent
+./install.sh
+claudent lock 1m   # try it</code></pre>
+  <p>macOS and Linux. It stops impulses, not a determined administrator:
+  <a href="https://github.com/albertorblan06/claudent#what-it-does-not-do">read the limits</a>.</p>
+</main>
+<footer class="wrap">MIT licensed. Independent project, not affiliated with or endorsed by Anthropic.</footer>
+</body>
+</html>
